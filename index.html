@@ -278,6 +278,9 @@
   .ratehint span{line-height:1.5}
 
   .wk-cell.avail{flex-direction:column}
+  .wk-cell.closed{background:#ecebe6; color:var(--ink-soft); font-weight:700}
+  .ratehint{flex-wrap:wrap}
+  .ratehint .closedmsg{flex-basis:100%; color:var(--warn); font-weight:700}
   #price{display:none}
   .prsec{background:var(--card); border:1px solid var(--line); border-radius:14px; padding:13px 14px; margin-top:12px}
   .prsec h3{margin:0; font-size:15px; display:flex; align-items:center; gap:7px; flex-wrap:wrap}
@@ -482,6 +485,12 @@
     </section>
 
     <section class="setblk">
+      <div class="setblk-h"><h3>운영 안 함</h3><button class="mini-add" id="addClosure">＋ 기간 추가</button></div>
+      <p class="setblk-d">이 기간(시작일-종료일 숙박분)에는 해당 객실을 달력에 '휴무'로 표시합니다. 이미 등록한 예약은 그대로 남습니다.</p>
+      <div id="closeList"></div>
+    </section>
+
+    <section class="setblk">
       <div class="setblk-h"><h3>특정일 요금</h3><button class="mini-add" id="addOverride">＋ 날짜 추가</button></div>
       <p class="setblk-d">공휴일처럼 이 날만 다른 요금이면 여기서 덮어씁니다. 시즌·주말보다 우선합니다.</p>
       <div id="ovList"></div>
@@ -587,7 +596,16 @@ function defaultSettings(){
     '봉숭아':mk(180000,200000,190000,210000,260000,260000),
     '채송화':mk(140000,160000,150000,170000,200000,200000),
     '수선화':mk(140000,160000,150000,170000,200000,200000)
-  }, overrides:[], holidays:[], discounts:[] };
+  }, overrides:[], holidays:[],
+  discounts:[ {start:'2027-01-01', end:'2027-03-31', room:'', rate:15} ],
+  closures:[ {start:'2027-01-01', end:'2027-03-31', room:'수선화'} ] };
+}
+/* 서버 설정에 할인·휴무 항목이 아직 없으면 기본값으로 채움 (빈 목록으로 저장한 경우는 그대로 둠) */
+function withDefaults(s){
+  const def=defaultSettings(); if(!s) return def;
+  if(!Array.isArray(s.discounts)) s.discounts=def.discounts;
+  if(!Array.isArray(s.closures)) s.closures=def.closures;
+  return s;
 }
 const SEASON_TYPES = ['평수기','준성수기','성수기'];
 function seasonOf(iso){
@@ -610,6 +628,10 @@ function dayKind(iso){
   if(isWeekend(iso))            return { weekend:true,  reason:'주말' };
   return { weekend:false, reason:'평일' };
 }
+function isClosed(room,iso){
+  return ((state.settings&&state.settings.closures)||[]).some(x=>x.start && x.end && iso>=x.start && iso<=x.end && (!x.room || x.room===room));
+}
+function closedNights(room,ci,co){ const out=[]; for(let d=ci; d<co; d=addDays(d,1)) if(isClosed(room,d)) out.push(d); return out; }
 function discountRate(room,iso){   // 할인율(%) — 겹치면 가장 큰 것 하나만
   let best=0;
   for(const x of ((state.settings&&state.settings.discounts)||[])){
@@ -732,7 +754,7 @@ function afterLogin(data){
   state.decoy = false;
   if(data.routes) state.routes = data.routes;
   if(data.statuses) state.statuses = data.statuses;
-  state.settings = data.settings || defaultSettings();
+  state.settings = withDefaults(data.settings);
   state.rows = data.rows || [];
   gate.style.display = 'none';
   document.getElementById('app').style.display = 'block';
@@ -881,14 +903,23 @@ function renderPrice(){
   const S=state.settings||{}, t=new Date(), today=ymd(t.getFullYear(),t.getMonth()+1,t.getDate());
   let html='';
 
+  // 진행 중이거나 예정된 휴무
+  const cls=(S.closures||[]).filter(x=>x.start&&x.end&&x.end>=today).sort((a,b)=>a.start.localeCompare(b.start));
+  if(cls.length) html+='<section class="prsec"><h3>운영 안 함</h3><table class="ratetbl prtbl"><tbody>'+
+    cls.map(x=>`<tr><td>${esc(x.room||'전체 객실')}</td><td style="width:auto">${fmtRange(x.start,x.end)}</td></tr>`).join('')+'</tbody></table></section>';
+
   // 진행 중이거나 예정된 할인
   const discs=(S.discounts||[]).filter(x=>x.start&&x.end&&x.end>=today&&Number(x.rate)>0).sort((a,b)=>a.start.localeCompare(b.start));
   discs.forEach(x=>{
-    const pct=Math.min(Number(x.rate),100), found={};               // 기간 안에 실제로 있는 시즌·요일만
-    for(let d=x.start,g=0; d<=x.end&&g<800; d=addDays(d,1),g++) (found[seasonOf(d)]=found[seasonOf(d)]||new Set()).add(dayKind(d).weekend?'weekend':'weekday');
+    const pct=Math.min(Number(x.rate),100), found={}, open=new Set(); // 기간 안에 실제로 있는 시즌·요일, 하루라도 운영하는 객실만
+    for(let d=x.start,g=0; d<=x.end&&g<800; d=addDays(d,1),g++){
+      (x.room?[x.room]:ROOM_LIST).forEach(r=>{ if(!isClosed(r,d)) open.add(r); });
+      (found[seasonOf(d)]=found[seasonOf(d)]||new Set()).add(dayKind(d).weekend?'weekend':'weekday');
+    }
+    const rooms=ROOM_LIST.filter(r=>open.has(r)); if(!rooms.length) return;
     html+=`<section class="prsec"><h3>기간 할인 <span class="pcttag">${pct}%</span></h3><div class="per">${fmtRange(x.start,x.end)} · ${esc(x.room||'전체 객실')}</div>`;
     SEASON_TYPES.filter(s=>found[s]).forEach(s=>{
-      html+=`<div class="subh">${s}</div>`+priceTable(x.room?[x.room]:ROOM_LIST, s, pct, ['weekday','weekend'].filter(k=>found[s].has(k)));
+      html+=`<div class="subh">${s}</div>`+priceTable(rooms, s, pct, ['weekday','weekend'].filter(k=>found[s].has(k)));
     });
     html+='</section>';
   });
@@ -1092,6 +1123,11 @@ function renderCalendar(){
           cell.title=room+' · '+(b.name||'(무명)')+' · '+fmtMd(b.ci)+'~'+fmtMd(b.co);
           cell.onclick=(e)=>{ e.stopPropagation(); openForm('edit', b); };
         } else {
+          if(isClosed(room,d.iso)){
+            cell.classList.add('closed'); cell.textContent='휴무'; cell.title=room+' '+d.iso+' · 운영 안 함';
+            cell.onclick=()=>toast(room+' '+fmtMd(d.iso)+' · 운영하지 않는 날입니다', true);
+            row.appendChild(cell); return;
+          }
           cell.classList.add('avail');
           if(seas==='성수기') cell.classList.add('av-peak'); else if(seas==='준성수기') cell.classList.add('av-semi');
           const info=nightlyInfo(room,d.iso), rate=info?info.rate:'';
@@ -1231,7 +1267,18 @@ F('fCi').addEventListener('change', ()=>{
 });
 F('fCo').addEventListener('change', ()=>{ checkOverlapLive(); updateRateHint(); });
 
+function closedMsg(rooms,ci,co){
+  const c=rooms.filter(r=>closedNights(r,ci,co).length);
+  return c.length ? c.join('·')+'는 이 기간에 운영하지 않는 날이 있습니다' : '';
+}
 function updateRateHint(autofill){
+  fillRateHint(autofill);
+  const rooms=selectedRooms(), ci=F('fCi').value, co=F('fCo').value;
+  const msg=(rooms.length&&ci&&co&&co>ci) ? closedMsg(rooms,ci,co) : '';
+  if(msg){ F('rateHint').style.display='flex'; F('rateHint').innerHTML='<span class="closedmsg">'+esc(msg)+'</span>'+F('rateHint').innerHTML;
+    const b=F('applyRate'); if(b) b.onclick=()=>{ F('fFee').value=stayTotal(rooms[0],ci,co); toast('자동 요금을 넣었습니다'); }; }
+}
+function fillRateHint(autofill){
   const rooms=selectedRooms(), ci=F('fCi').value, co=F('fCo').value;
   const hint=F('rateHint');
   if(!rooms.length||!ci||!co||co<=ci){ hint.style.display='none'; hint.innerHTML=''; return; }
@@ -1307,6 +1354,11 @@ document.getElementById('saveBtn').onclick = async ()=>{
   if(co<=ci){ toast('체크아웃은 체크인보다 뒤여야 합니다', true); return; }
   if(F('overlapBox').classList.contains('show') && !F('ackDup').checked){
     toast('중복 예약입니다. 확인 체크 후 저장하세요', true); return;
+  }
+  const eb=state.editRow?state.editBooking:null;
+  if(F('fStatus').value!=='취소' && !(eb && eb.room===rooms[0] && eb.ci===ci && eb.co===co)){
+    const msg=closedMsg(rooms,ci,co);
+    if(msg && !confirm(msg+'.\n\n그래도 저장할까요?')) return;
   }
   const common = {
     ci, co,
@@ -1411,12 +1463,13 @@ function openSettings(){
   if(!Array.isArray(state._draft.overrides)) state._draft.overrides=[];
   if(!Array.isArray(state._draft.holidays)) state._draft.holidays=[];
   if(!Array.isArray(state._draft.discounts)) state._draft.discounts=[];
+  if(!Array.isArray(state._draft.closures)) state._draft.closures=[];
   if(!state._draft.rates) state._draft.rates={};
   ROOM_LIST.forEach(ensureRate);
   state._rateSeason='평수기';
   document.querySelectorAll('#rateSeasonSeg button').forEach(b=>b.classList.toggle('on', b.dataset.s==='평수기'));
   document.getElementById('holYear').value = (state.ym ? state.ym.y : new Date().getFullYear());
-  renderSeasons(); renderRates(); renderDiscounts(); renderOverrides(); renderHolidays();
+  renderSeasons(); renderRates(); renderDiscounts(); renderClosures(); renderOverrides(); renderHolidays();
   setBg.classList.add('show');
 }
 
@@ -1498,6 +1551,29 @@ function renderDiscounts(){
   });
 }
 
+function renderClosures(){
+  const box=document.getElementById('closeList'); box.innerHTML='';
+  const arr=state._draft.closures;
+  if(!arr.length){ box.innerHTML='<div class="listempty">아직 지정한 기간이 없습니다.</div>'; return; }
+  const opts='<option value="">전체 객실</option>'+ROOM_LIST.map(r=>'<option value="'+r+'">'+r+'</option>').join('');
+  arr.forEach((x,i)=>{
+    const row=document.createElement('div'); row.className='srow disc';
+    row.innerHTML='<input class="date" type="date" aria-label="휴무 시작일">'+
+                  '<span class="tilde">–</span>'+
+                  '<input class="date" type="date" aria-label="휴무 종료일">'+
+                  '<span class="brk"></span>'+
+                  '<select class="grow" aria-label="휴무 객실">'+opts+'</select>'+
+                  '<button class="del" aria-label="삭제">×</button>';
+    const ins=row.querySelectorAll('input'), sel=row.querySelector('select');
+    ins[0].value=x.start||''; ins[1].value=x.end||''; sel.value=x.room||'';
+    ins[0].onchange=()=>x.start=ins[0].value;
+    ins[1].onchange=()=>x.end=ins[1].value;
+    sel.onchange=()=>x.room=sel.value;
+    row.querySelector('.del').onclick=()=>{ arr.splice(i,1); renderClosures(); };
+    box.appendChild(row);
+  });
+}
+
 function renderOverrides(){
   const box=document.getElementById('ovList'); box.innerHTML='';
   const arr=state._draft.overrides;
@@ -1526,7 +1602,13 @@ async function saveSettingsUI(){
     if(x.end<x.start){ toast('할인 종료일이 시작일보다 빠릅니다', true); return; }
     if(!(x.rate>0 && x.rate<=100)){ toast('할인율은 0보다 크고 100 이하로 넣으세요', true); return; }
   }
+  const closes = state._draft.closures.filter(x=>x.start||x.end);
+  for(const x of closes){
+    if(!x.start||!x.end){ toast('운영 안 함 기간의 시작일과 종료일을 넣으세요', true); return; }
+    if(x.end<x.start){ toast('운영 안 함 종료일이 시작일보다 빠릅니다', true); return; }
+  }
   state._draft.discounts = discs;
+  state._draft.closures = closes;
   state._draft.seasons  = state._draft.seasons.filter(s=>s.start&&s.end);
   state._draft.overrides= state._draft.overrides.filter(o=>o.date&&o.rate!=='');
   state._draft.holidays = Array.from(new Set(state._draft.holidays||[])).sort();
@@ -1536,22 +1618,25 @@ async function saveSettingsUI(){
     state.settings = state._draft;
     setBg.classList.remove('show');
     toast('설정을 저장했습니다'); render();
-    if(discs.length) checkDiscountSaved(discs.length);
+    checkExtrasSaved(discs, closes);
   }catch(e){ handleErr(e); }
   finally{ btn.disabled=false; btn.textContent='설정 저장'; }
 }
 
-/* Apps Script가 할인 항목을 실제로 보관했는지 다시 읽어 확인 */
-async function checkDiscountSaved(count){
+/* Apps Script가 할인·휴무 항목을 실제로 보관했는지 다시 읽어 확인 */
+async function checkExtrasSaved(discs, closes){
   let data;
   try{ data=await dataOp('list', {}); }catch(e){ return; }
-  const got=(data.settings && data.settings.discounts) || [];
-  if(got.length!==count) alert('기간 할인이 서버에 저장되지 않았습니다.\n\n지금 화면에는 할인가가 보이지만 다시 로그인하면 사라집니다.\nApps Script의 설정 저장 부분에 discounts 항목을 추가해야 합니다.');
+  const sv=data.settings||{}, miss=[];
+  if(!Array.isArray(sv.discounts) || sv.discounts.length!==discs.length) miss.push('기간 할인(discounts)');
+  if(!Array.isArray(sv.closures) || sv.closures.length!==closes.length) miss.push('운영 안 함(closures)');
+  if(miss.length) alert(miss.join(', ')+' 항목이 서버에 저장되지 않았습니다.\n\n지금 화면에는 반영되지만 다시 로그인하면 이번 변경이 사라집니다.\nApps Script의 설정 저장 부분에 이 항목을 추가해야 합니다.');
 }
 
 document.getElementById('settingsBtn').onclick = openSettings;
 document.getElementById('addSeason').onclick = ()=>{ state._draft.seasons.push({start:'',end:'',type:'준성수기'}); renderSeasons(); };
 document.getElementById('addDiscount').onclick = ()=>{ state._draft.discounts.push({start:'',end:'',room:'',rate:''}); renderDiscounts(); };
+document.getElementById('addClosure').onclick = ()=>{ state._draft.closures.push({start:'',end:'',room:''}); renderClosures(); };
 document.getElementById('addOverride').onclick = ()=>{ state._draft.overrides.push({date:'',room:'',rate:''}); renderOverrides(); };
 document.getElementById('loadHol').onclick = async ()=>{
   const y=parseInt(document.getElementById('holYear').value,10)||new Date().getFullYear();
