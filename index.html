@@ -277,6 +277,21 @@
   .ratehint small{font-weight:600; opacity:.75; font-size:11px}
   .ratehint span{line-height:1.5}
 
+  .wk-cell.avail{flex-direction:column}
+  #price{display:none}
+  .prsec{background:var(--card); border:1px solid var(--line); border-radius:14px; padding:13px 14px; margin-top:12px}
+  .prsec h3{margin:0; font-size:15px; display:flex; align-items:center; gap:7px; flex-wrap:wrap}
+  .prsec .per{margin:4px 0 8px; font-size:12px; color:var(--ink-soft); line-height:1.5}
+  .prsec .pcttag{font-size:12px; font-weight:800; padding:1px 8px; border-radius:6px; background:var(--warn-tint); color:var(--warn)}
+  .prsec .subh{margin:10px 0 2px; font-size:13px; font-weight:700; color:var(--ink-soft)}
+  .prtbl td{font-variant-numeric:tabular-nums; border-bottom:1px solid var(--line)}
+  .prtbl tr:last-child td{border-bottom:none}
+  .prtbl th:not(:first-child),.prtbl td:not(:first-child){text-align:right; width:34%}
+  .prtbl s{display:block; font-size:11px; color:var(--cancel)}
+  .prtbl .dcp{font-weight:800; color:var(--warn)}
+  .wk-cell.avail .disc{display:block; font-size:.85em; font-weight:800; color:var(--warn); line-height:1.1}
+  .ratehint s{opacity:.6}
+
   /* ===== 시즌 태그 (목록 날짜) ===== */
   .seasontag{font-size:11px; font-weight:800; padding:1px 7px; border-radius:6px}
   .seasontag.peak{background:#f6e0d8; color:#b4502f}
@@ -301,6 +316,10 @@
     border-radius:9px; width:38px; height:38px; flex:none; font-size:16px}
   .srow .del:hover{border-color:var(--warn); color:var(--warn)}
   .srow .tilde{color:var(--cancel); font-size:13px; flex:none}
+  .srow.disc{flex-wrap:wrap; padding-bottom:9px; border-bottom:1px dashed var(--line)}
+  .srow.disc .date{flex:1 1 38%}
+  .srow.disc .brk{flex-basis:100%; height:0}
+  .srow.disc .pct{width:76px; flex:none; text-align:right}
   .listempty{font-size:13px; color:var(--cancel); padding:6px 2px}
 
   .ratetbl{width:100%; border-collapse:collapse}
@@ -359,6 +378,7 @@
     <div class="seg viewseg" id="viewSeg">
       <button data-v="cal" class="on">달력</button>
       <button data-v="list">목록</button>
+      <button data-v="price">가격표</button>
       <button data-v="db">DB</button>
     </div>
     <div class="filters" id="roomFilters"></div>
@@ -372,7 +392,7 @@
     <button class="addbtn" id="addBtn">＋ 새 예약 등록</button>
   </div>
 
-  <main><div id="cal"></div><div id="list"></div><div id="db"></div></main>
+  <main><div id="cal"></div><div id="list"></div><div id="price"></div><div id="db"></div></main>
 </div>
 
 <!-- 등록/수정 모달 -->
@@ -453,6 +473,12 @@
         <button data-s="성수기">성수기</button>
       </div>
       <div id="rateTable"></div>
+    </section>
+
+    <section class="setblk">
+      <div class="setblk-h"><h3>기간 할인</h3><button class="mini-add" id="addDiscount">＋ 할인 추가</button></div>
+      <p class="setblk-d">기간(시작일-종료일 숙박분)과 할인율을 넣으면 요금표에서 할인된 가격으로 표시됩니다. 기간이 겹치면 가장 큰 할인율 하나만 적용하고, 특정일 요금을 넣은 날은 할인하지 않습니다. 이미 등록한 예약의 요금은 바뀌지 않습니다.</p>
+      <div id="discList"></div>
     </section>
 
     <section class="setblk">
@@ -561,7 +587,7 @@ function defaultSettings(){
     '봉숭아':mk(180000,200000,190000,210000,260000,260000),
     '채송화':mk(140000,160000,150000,170000,200000,200000),
     '수선화':mk(140000,160000,150000,170000,200000,200000)
-  }, overrides:[], holidays:[] };
+  }, overrides:[], holidays:[], discounts:[] };
 }
 const SEASON_TYPES = ['평수기','준성수기','성수기'];
 function seasonOf(iso){
@@ -584,11 +610,27 @@ function dayKind(iso){
   if(isWeekend(iso))            return { weekend:true,  reason:'주말' };
   return { weekend:false, reason:'평일' };
 }
-function nightlyRate(room,iso){
+function discountRate(room,iso){   // 할인율(%) — 겹치면 가장 큰 것 하나만
+  let best=0;
+  for(const x of ((state.settings&&state.settings.discounts)||[])){
+    if(x.start && x.end && iso>=x.start && iso<=x.end && (!x.room || x.room===room)) best=Math.max(best, Number(x.rate)||0);
+  }
+  return Math.min(best,100);
+}
+/* 1박 요금 상세: base=할인 전, pct=적용된 할인율, rate=최종. 요금이 없으면 null */
+function nightlyInfo(room,iso){
+  const base=baseRate(room,iso); if(base==='') return null;
+  const pct=findOverride(room,iso) ? 0 : discountRate(room,iso);
+  return { base, pct, rate: pct ? Math.round(base*(100-pct)/100) : base };
+}
+function nightlyRate(room,iso){ const i=nightlyInfo(room,iso); return i?i.rate:''; }
+function findOverride(room,iso){
+  const ovs=(state.settings&&state.settings.overrides)||[];
+  return ovs.find(o=>o.date===iso && o.room===room) || ovs.find(o=>o.date===iso && !o.room) || null;
+}
+function baseRate(room,iso){
   const S=state.settings; if(!S) return '';
-  let ov=null;
-  for(const o of (S.overrides||[])){ if(o.date===iso && o.room===room){ ov=o; break; } }
-  if(!ov) for(const o of (S.overrides||[])){ if(o.date===iso && (!o.room)){ ov=o; break; } }
+  const ov=findOverride(room,iso);
   if(ov) return Number(ov.rate)||0;
   const rt=S.rates && S.rates[room]; if(!rt) return '';
   const seg=rt[seasonOf(iso)]; if(!seg) return '';
@@ -600,6 +642,11 @@ function stayTotal(room,ci,co){
   let d=ci, total=0, any=false;
   while(d<co){ const r=nightlyRate(room,d); if(r!==''){ total+=Number(r); any=true; } d=addDays(d,1); }
   return any?total:'';
+}
+function stayDiscount(room,ci,co){   // 숙박 기간의 할인 전 합계와 적용 할인율 목록
+  let d=ci, base=0; const pcts=new Set();
+  while(d<co){ const i=nightlyInfo(room,d); if(i){ base+=i.base; if(i.pct) pcts.add(i.pct); } d=addDays(d,1); }
+  return { base, pcts:[...pcts] };
 }
 
 /* 그럴듯한 가짜 예약 생성 (브라우저 안에서만 존재, 시트와 무관) */
@@ -794,19 +841,72 @@ function passFilter(r){
 function render(){
   document.getElementById('mLabel').textContent = state.ym.y + '년 ' + state.ym.m + '월';
   const calEl=document.getElementById('cal'), listEl=document.getElementById('list'), dbEl=document.getElementById('db');
-  const isDB = state.view==='db';
-  // DB 뷰에서는 월 이동·필터 숨김 (전체를 보여주므로)
-  document.querySelector('.monthnav').style.display = isDB?'none':'flex';
-  document.getElementById('roomFilters').style.display = isDB?'none':'flex';
-  document.getElementById('statusSeg').parentElement.style.display = isDB?'none':'flex';
+  const priceEl=document.getElementById('price');
+  const isDB = state.view==='db', isPrice = state.view==='price', noMonth = isDB||isPrice;
+  // DB·가격표 뷰에서는 월 이동·필터 숨김 (월과 무관하므로)
+  document.querySelector('.monthnav').style.display = noMonth?'none':'flex';
+  document.getElementById('roomFilters').style.display = noMonth?'none':'flex';
+  document.getElementById('statusSeg').parentElement.style.display = noMonth?'none':'flex';
 
   calEl.style.display  = state.view==='cal' ? 'block':'none';
   listEl.style.display = state.view==='list'? 'block':'none';
   dbEl.style.display   = isDB ? 'block':'none';
+  priceEl.style.display= isPrice ? 'block':'none';
 
   if(state.view==='cal') renderCalendar();
   else if(state.view==='list') renderList();
+  else if(isPrice) renderPrice();
   else renderDB();
+}
+
+/* ---------- 가격표 ---------- */
+function fmtRange(a,b){
+  const f=x=>x.split('-').map(Number), [y1,m1,d1]=f(a), [y2,m2,d2]=f(b);
+  if(a===b) return `${y1}.${m1}.${d1}`;
+  return `${y1}.${m1}.${d1}-${y2!==y1?y2+'.':''}${m2}.${d2}`;
+}
+function seasonTag(s){ return s==='평수기'?'':`<span class="seasontag ${s==='성수기'?'peak':'semi'}">${s}</span>`; }
+function priceTable(rooms, season, pct, kinds){
+  const rates=(state.settings&&state.settings.rates)||{};
+  const cell=(room,k)=>{
+    const v=rates[room]&&rates[room][season]&&rates[room][season][k];
+    if(v===''||v==null) return '<td>-</td>';
+    const n=Number(v)||0;
+    return pct ? `<td><s>${won(n)}</s><span class="dcp">${won(Math.round(n*(100-pct)/100))}</span></td>` : `<td>${won(n)}</td>`;
+  };
+  return '<table class="ratetbl prtbl"><thead><tr><th>객실</th>'+kinds.map(k=>'<th>'+(k==='weekend'?'주말·공휴일':'평일')+'</th>').join('')+'</tr></thead><tbody>'+
+    rooms.map(r=>`<tr><td><span class="roomdot" style="background:var(--r-${roomVar(r)})"></span>${esc(r)}</td>${kinds.map(k=>cell(r,k)).join('')}</tr>`).join('')+'</tbody></table>';
+}
+function renderPrice(){
+  const S=state.settings||{}, t=new Date(), today=ymd(t.getFullYear(),t.getMonth()+1,t.getDate());
+  let html='';
+
+  // 진행 중이거나 예정된 할인
+  const discs=(S.discounts||[]).filter(x=>x.start&&x.end&&x.end>=today&&Number(x.rate)>0).sort((a,b)=>a.start.localeCompare(b.start));
+  discs.forEach(x=>{
+    const pct=Math.min(Number(x.rate),100), found={};               // 기간 안에 실제로 있는 시즌·요일만
+    for(let d=x.start,g=0; d<=x.end&&g<800; d=addDays(d,1),g++) (found[seasonOf(d)]=found[seasonOf(d)]||new Set()).add(dayKind(d).weekend?'weekend':'weekday');
+    html+=`<section class="prsec"><h3>기간 할인 <span class="pcttag">${pct}%</span></h3><div class="per">${fmtRange(x.start,x.end)} · ${esc(x.room||'전체 객실')}</div>`;
+    SEASON_TYPES.filter(s=>found[s]).forEach(s=>{
+      html+=`<div class="subh">${s}</div>`+priceTable(x.room?[x.room]:ROOM_LIST, s, pct, ['weekday','weekend'].filter(k=>found[s].has(k)));
+    });
+    html+='</section>';
+  });
+  if(discs.length>1) html+='<div class="setblk-d" style="margin:8px 4px 0">할인 기간이 겹치는 날은 가장 큰 할인율 하나만 적용됩니다.</div>';
+
+  // 시즌별 기본 요금
+  SEASON_TYPES.forEach(s=>{
+    const per=(S.seasons||[]).filter(x=>x.type===s&&x.start&&x.end).sort((a,b)=>a.start.localeCompare(b.start)).map(x=>fmtRange(x.start,x.end)).join(', ');
+    html+=`<section class="prsec"><h3>${s==='평수기'?s:seasonTag(s)}</h3><div class="per">${s==='평수기'?'성수기·준성수기가 아닌 모든 날':(per||'지정한 기간 없음')}</div>${priceTable(ROOM_LIST,s,0,['weekday','weekend'])}</section>`;
+  });
+
+  // 특정일 요금 (지난 날짜 제외)
+  const ovs=(S.overrides||[]).filter(o=>o.date&&o.date>=today).sort((a,b)=>a.date.localeCompare(b.date));
+  if(ovs.length) html+='<section class="prsec"><h3>특정일 요금</h3><div class="per">시즌·주말 요금과 할인보다 우선합니다.</div><table class="ratetbl prtbl"><tbody>'+
+    ovs.map(o=>`<tr><td>${fmtRange(o.date,o.date)}</td><td>${esc(o.room||'전체 객실')}</td><td>${esc(won(o.rate))}</td></tr>`).join('')+'</tbody></table></section>';
+
+  html+='<div class="setblk-d" style="margin:10px 4px 0">1박 기준입니다. 주말은 금·토이며, 공휴일과 그 전날도 주말 요금입니다.</div>';
+  document.getElementById('price').innerHTML=html;
 }
 
 function renderDB(){
@@ -898,7 +998,7 @@ function manWon(v){
   if(v===''||v==null) return '';
   const n=Number(v); if(isNaN(n)) return String(v);
   const man=n/10000;
-  return (Number.isInteger(man)?man:man.toFixed(1))+'만';
+  return Number(man.toFixed(2))+'만';
 }
 function elc(tag,cls){ const e=document.createElement(tag); if(cls)e.className=cls; return e; }
 
@@ -994,9 +1094,13 @@ function renderCalendar(){
         } else {
           cell.classList.add('avail');
           if(seas==='성수기') cell.classList.add('av-peak'); else if(seas==='준성수기') cell.classList.add('av-semi');
-          const rate=nightlyRate(room,d.iso);
+          const info=nightlyInfo(room,d.iso), rate=info?info.rate:'';
           cell.textContent=manWon(rate);
-          cell.title=room+' '+d.iso+(rate!==''?' · '+Number(rate).toLocaleString('ko-KR')+'원':'');
+          cell.title=room+' '+d.iso+(rate!==''?' · '+won(rate):'');
+          if(info && info.pct){
+            const dc=elc('span','disc'); dc.textContent='-'+info.pct+'%'; cell.appendChild(dc);
+            cell.title+=' (정가 '+won(info.base)+', '+info.pct+'% 할인)';
+          }
           cell.onclick=()=>openForm('new', null, d.iso, room);
         }
         row.appendChild(cell);
@@ -1139,12 +1243,15 @@ function updateRateHint(autofill){
     const segset=new Set(); let d=ci;
     while(d<co){ segset.add(seasonOf(d)+' '+dayKind(d).reason); d=addDays(d,1); }
     hint.style.display='flex';
-    hint.innerHTML='<span>자동 요금 <b>'+t.toLocaleString('ko-KR')+'원</b> · '+n+'박 ('+[...segset].join(', ')+')</span>'+
+    const dc=stayDiscount(rooms[0],ci,co);
+    hint.innerHTML='<span>자동 요금 '+(dc.pcts.length?'<s>'+won(dc.base)+'</s> ':'')+'<b>'+t.toLocaleString('ko-KR')+'원</b> · '+n+'박 ('+[...segset].join(', ')+')'+
+                   (dc.pcts.length?' · '+dc.pcts.join('·')+'% 할인':'')+'</span>'+
                    '<button type="button" id="applyRate">적용</button>';
     F('applyRate').onclick=()=>{ F('fFee').value=t; toast('자동 요금을 넣었습니다'); };
     if(autofill && !F('fFee').value) F('fFee').value=t;
   } else {
-    const parts=rooms.map(r=>{ const t=stayTotal(r,ci,co); return esc(r)+' '+(t===''?'-':t.toLocaleString('ko-KR')); });
+    const parts=rooms.map(r=>{ const t=stayTotal(r,ci,co); const dc=stayDiscount(r,ci,co);
+      return esc(r)+' '+(t===''?'-':t.toLocaleString('ko-KR')+(dc.pcts.length?' ('+dc.pcts.join('·')+'% 할인)':'')); });
     hint.style.display='flex';
     hint.innerHTML='<span>객실별 자동 요금 · '+n+'박<br>'+parts.join(' · ')+'<br><small>요금칸을 비워두면 객실마다 자동 적용됩니다.</small></span>';
   }
@@ -1303,12 +1410,13 @@ function openSettings(){
   if(!Array.isArray(state._draft.seasons)) state._draft.seasons=[];
   if(!Array.isArray(state._draft.overrides)) state._draft.overrides=[];
   if(!Array.isArray(state._draft.holidays)) state._draft.holidays=[];
+  if(!Array.isArray(state._draft.discounts)) state._draft.discounts=[];
   if(!state._draft.rates) state._draft.rates={};
   ROOM_LIST.forEach(ensureRate);
   state._rateSeason='평수기';
   document.querySelectorAll('#rateSeasonSeg button').forEach(b=>b.classList.toggle('on', b.dataset.s==='평수기'));
   document.getElementById('holYear').value = (state.ym ? state.ym.y : new Date().getFullYear());
-  renderSeasons(); renderRates(); renderOverrides(); renderHolidays();
+  renderSeasons(); renderRates(); renderDiscounts(); renderOverrides(); renderHolidays();
   setBg.classList.add('show');
 }
 
@@ -1364,6 +1472,32 @@ function renderRates(){
   });
 }
 
+function renderDiscounts(){
+  const box=document.getElementById('discList'); box.innerHTML='';
+  const arr=state._draft.discounts;
+  if(!arr.length){ box.innerHTML='<div class="listempty">아직 지정한 할인이 없습니다.</div>'; return; }
+  const opts='<option value="">전체 객실</option>'+ROOM_LIST.map(r=>'<option value="'+r+'">'+r+'</option>').join('');
+  arr.forEach((x,i)=>{
+    const row=document.createElement('div'); row.className='srow disc';
+    row.innerHTML='<input class="date" type="date" aria-label="할인 시작일">'+
+                  '<span class="tilde">–</span>'+
+                  '<input class="date" type="date" aria-label="할인 종료일">'+
+                  '<span class="brk"></span>'+
+                  '<select class="grow" aria-label="할인 객실">'+opts+'</select>'+
+                  '<input class="pct" type="number" min="1" max="100" inputmode="decimal" placeholder="할인율" aria-label="할인율">'+
+                  '<span class="tilde">%</span>'+
+                  '<button class="del" aria-label="삭제">×</button>';
+    const ins=row.querySelectorAll('input'), sel=row.querySelector('select');
+    ins[0].value=x.start||''; ins[1].value=x.end||''; sel.value=x.room||''; ins[2].value=x.rate||'';
+    ins[0].onchange=()=>x.start=ins[0].value;
+    ins[1].onchange=()=>x.end=ins[1].value;
+    sel.onchange=()=>x.room=sel.value;
+    ins[2].onchange=()=>x.rate= ins[2].value===''?'':Number(ins[2].value);
+    row.querySelector('.del').onclick=()=>{ arr.splice(i,1); renderDiscounts(); };
+    box.appendChild(row);
+  });
+}
+
 function renderOverrides(){
   const box=document.getElementById('ovList'); box.innerHTML='';
   const arr=state._draft.overrides;
@@ -1386,6 +1520,13 @@ function renderOverrides(){
 }
 
 async function saveSettingsUI(){
+  const discs = state._draft.discounts.filter(x=>x.start||x.end||x.rate);   // 빈 줄은 버림
+  for(const x of discs){
+    if(!x.start||!x.end){ toast('할인 기간의 시작일과 종료일을 넣으세요', true); return; }
+    if(x.end<x.start){ toast('할인 종료일이 시작일보다 빠릅니다', true); return; }
+    if(!(x.rate>0 && x.rate<=100)){ toast('할인율은 0보다 크고 100 이하로 넣으세요', true); return; }
+  }
+  state._draft.discounts = discs;
   state._draft.seasons  = state._draft.seasons.filter(s=>s.start&&s.end);
   state._draft.overrides= state._draft.overrides.filter(o=>o.date&&o.rate!=='');
   state._draft.holidays = Array.from(new Set(state._draft.holidays||[])).sort();
@@ -1395,12 +1536,22 @@ async function saveSettingsUI(){
     state.settings = state._draft;
     setBg.classList.remove('show');
     toast('설정을 저장했습니다'); render();
+    if(discs.length) checkDiscountSaved(discs.length);
   }catch(e){ handleErr(e); }
   finally{ btn.disabled=false; btn.textContent='설정 저장'; }
 }
 
+/* Apps Script가 할인 항목을 실제로 보관했는지 다시 읽어 확인 */
+async function checkDiscountSaved(count){
+  let data;
+  try{ data=await dataOp('list', {}); }catch(e){ return; }
+  const got=(data.settings && data.settings.discounts) || [];
+  if(got.length!==count) alert('기간 할인이 서버에 저장되지 않았습니다.\n\n지금 화면에는 할인가가 보이지만 다시 로그인하면 사라집니다.\nApps Script의 설정 저장 부분에 discounts 항목을 추가해야 합니다.');
+}
+
 document.getElementById('settingsBtn').onclick = openSettings;
 document.getElementById('addSeason').onclick = ()=>{ state._draft.seasons.push({start:'',end:'',type:'준성수기'}); renderSeasons(); };
+document.getElementById('addDiscount').onclick = ()=>{ state._draft.discounts.push({start:'',end:'',room:'',rate:''}); renderDiscounts(); };
 document.getElementById('addOverride').onclick = ()=>{ state._draft.overrides.push({date:'',room:'',rate:''}); renderOverrides(); };
 document.getElementById('loadHol').onclick = async ()=>{
   const y=parseInt(document.getElementById('holYear').value,10)||new Date().getFullYear();
